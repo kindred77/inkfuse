@@ -19,6 +19,7 @@ struct CompiledRunner final : public PipelineRunner  {
    CompiledRunner(PipelinePtr pipe_, ExecutionContext& ctx_, std::string name = "");
 
    void generateC();
+   void generateLLVM(InterruptableJob& interrupt);
    bool generateMachineCode(InterruptableJob& interrupt);
 
    private:

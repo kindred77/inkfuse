@@ -85,3 +85,48 @@ However, if you want to contribute to open source in a way which serves the over
 your luck with one of the amazing full-blown open-source database systems out there. Examples might be NoisePage (JIT Compiled),
 ClickHouse (Vectorized) or DuckDB (Vectorized).
 
+## Experimental LLVM 21 backend on MinGW64
+
+After installing the Windows build prerequisites above, from the repository root
+in PowerShell (Python 3.14 for zstd, x64 MinGW GCC 15):
+
+    New-Item -Force -ItemType Directory build-win/orc-probe | Out-Null
+    Push-Location build-win/orc-probe
+    python ../../experiments/orc/fetch.py
+    Pop-Location
+    cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release "-DINKFUSE_LLVM_ROOT=$pwd/build-win/orc-probe/mingw64"
+    cmake --build build-win -j 4
+    ctest --test-dir build-win --output-on-failure
+    .\experiments\orc\run.ps1
+
+Enter these runner commands:
+
+    load test/tpch/testdata
+    run q6 mode LLVM
+    threads 2
+    run q6 mode LLVM
+    exit
+
+Set $env:INKFUSE_DUMP_LLVM=1 before starting to print LLVM IR to stderr.
+The existing GCC fragment startup still runs. The new mode lowers fused
+pipelines directly to LLVM IR, verifies them, promotes local slots to SSA
+and uses one synchronous LLJIT per pipeline. No cross-query caching,
+background cancellation or LLVM Hybrid backend yet. Q6 is the validated
+subset. Unsupported operations or runtime calls can raise errors.
+The launcher adds the LLVM DLL directory to PATH only for this session.
+To disable LLVM, configure with -DINKFUSE_LLVM_ROOT= and rebuild.
+
+The original probes can also be run independently after building the engine:
+
+    Push-Location build-win/orc-probe
+    $env:PATH = "$pwd/mingw64/bin;$pwd/..;$env:PATH"
+    g++ -std=c++20 -DNDEBUG -Imingw64/include ../../experiments/orc/probe.cpp mingw64/bin/libLLVM-21.dll -o probe.exe
+    g++ -std=c++20 -DNDEBUG -Imingw64/include ../../experiments/orc/callback.cpp ../libinkfuse.dll.a mingw64/bin/libLLVM-21.dll -o callback.exe
+    .\probe.exe
+    .\callback.exe
+    Pop-Location
+
+Expected results are x=42 and equal=1. The callback uses the real hash8
+export. The fetch script verifies the pinned MSYS2 packages by SHA-256
+and extracts only local build dependencies. No system installation is needed
+for LLVM.

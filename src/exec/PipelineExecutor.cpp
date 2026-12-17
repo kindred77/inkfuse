@@ -100,6 +100,22 @@ void PipelineExecutor::preparePipeline(ExecutionMode prep_mode) {
    }
 
    if ((prep_mode == ExecutionMode::Fused || prep_mode == ExecutionMode::ROF) && !compiler_setup_started) {
+      // Lower on the calling thread so unsupported IR is reported to the runner.
+      if (mode == ExecutionMode::LLVM) {
+#ifdef INKFUSE_LLVM
+         auto range = std::make_pair(size_t{0}, pipe.getSubops().size());
+         auto state = std::make_shared<AsyncCompileState>(control_block, context, range);
+         auto runner = std::make_unique<CompiledRunner>(pipe.repipeRequired(range.first, range.second), *context, full_name);
+         runner->generateLLVM(state->interrupt);
+         state->compiled = std::move(runner);
+         state->fused_set_up = true;
+         compile_state.push_back(std::move(state));
+         compiler_setup_started = true;
+         return;
+#else
+         throw std::runtime_error("Reconfigure with INKFUSE_LLVM_ROOT to enable LLVM");
+#endif
+      }
       // Prepare asynchronous compilation on a background thread.
       compilation_jobs = setUpFusedAsync(prep_mode);
       compiler_setup_started = true;
@@ -116,7 +132,7 @@ void PipelineExecutor::threadSwimlane(size_t thread_id, OnceBarrier& compile_pre
    setCpuAffinity(thread_id);
    // Scope guard for memory compile_state->context and flags.
    ExecutionContext::RuntimeGuard guard{*context, thread_id};
-   if (mode == ExecutionMode::Fused) {
+   if (mode == ExecutionMode::LLVM || mode == ExecutionMode::Fused) {
       // Run compiled morsels till exhaustion.
       while (std::holds_alternative<Suboperator::PickedMorsel>(runFusedMorsel(thread_id))) {}
    } else if (mode == ExecutionMode::Interpreted) {
@@ -247,10 +263,10 @@ PipelineExecutor::PipelineStats PipelineExecutor::runPipeline() {
    PipelineStats result;
    const auto start_execution_ts = std::chrono::steady_clock::now();
 
-   if (mode == ExecutionMode::Fused) {
+   if (mode == ExecutionMode::LLVM || mode == ExecutionMode::Fused) {
       // Generate code and wait for it to become ready.
       preparePipeline(ExecutionMode::Fused);
-      if (compilation_jobs[0].joinable()) {
+      if (!compilation_jobs.empty() && compilation_jobs[0].joinable()) {
          // For compiled execution we need to wait for the compiled code
          // to be ready.
          compilation_jobs[0].join();
@@ -332,9 +348,9 @@ PipelineExecutor::PipelineStats PipelineExecutor::runPipeline() {
 Suboperator::PickMorselResult PipelineExecutor::runMorsel(size_t thread_id) {
    // Scope guard for memory compile_state->context and flags.
    ExecutionContext::RuntimeGuard guard{*context, thread_id};
-   if (mode == ExecutionMode::Fused || (mode == ExecutionMode::Hybrid)) {
+   if (mode == ExecutionMode::LLVM || mode == ExecutionMode::Fused || (mode == ExecutionMode::Hybrid)) {
       preparePipeline(ExecutionMode::Fused);
-      if (compilation_jobs[0].joinable()) {
+      if (!compilation_jobs.empty() && compilation_jobs[0].joinable()) {
          compilation_jobs[0].join();
       }
       compile_state[0]->compiled->setUpState();

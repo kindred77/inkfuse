@@ -25,7 +25,7 @@ unmute - do show query text
 threads <K> - set number of worker threads to k, default 1  
 mode <ExecMode> - change default execution mode  
 run q<N> [mode <ExecMode>] - run TPC-H query <N> on the loaded sf<X>
-                             optional ExecMode in {Compiled, Interpreted, Hybrid, ROF}
+                             optional ExecMode in {LLVM, Compiled, Interpreted, Hybrid, ROF}
                              default Hybrid.
 )";
 
@@ -88,7 +88,9 @@ int main(int argc, char* argv[]) {
    size_t thread_count = 1;
    PipelineExecutor::ExecutionMode default_mode = PipelineExecutor::ExecutionMode::Hybrid;
    auto parse_mode = [](std::string str) -> std::optional<PipelineExecutor::ExecutionMode> {
-      if (str == "Compiled") {
+      if (str == "LLVM") {
+         return PipelineExecutor::ExecutionMode::LLVM;
+      } else if (str == "Compiled") {
          return PipelineExecutor::ExecutionMode::Fused;
       } else if (str == "Interpreted") {
          return PipelineExecutor::ExecutionMode::Interpreted;
@@ -146,7 +148,7 @@ int main(int argc, char* argv[]) {
             }
          } else if (split[0] == "mode") {
             if (split.size() < 2) {
-               std::cout << "invoke 'mode' as 'mode <ExecMode>' where <ExecMode> in {Compiled|Interpreted|Hybrid|ROF}\n"
+               std::cout << "invoke 'mode' as 'mode <ExecMode>' where <ExecMode> in {LLVM|Compiled|Interpreted|Hybrid|ROF}\n"
                          << std::endl;
             } else {
                std::optional<PipelineExecutor::ExecutionMode> res = parse_mode(split[1]);
@@ -154,7 +156,7 @@ int main(int argc, char* argv[]) {
                   std::cout << "Setting default mode to " << split[1] << std::endl;
                   default_mode = *res;
                } else {
-                  std::cout << "Unrecognized execution mode - we only support {Compiled|Interpreted|Hybrid|ROF}\n"
+                  std::cout << "Unrecognized execution mode - we only support {LLVM|Compiled|Interpreted|Hybrid|ROF}\n"
                             << std::endl;
                   continue;
                }
@@ -165,13 +167,13 @@ int main(int argc, char* argv[]) {
                std::cout << "You need to load data first through `load sf<X>`\n"
                          << std::endl;
             } else if (split.size() < 2) {
-               std::cout << "invoke 'run' as 'run q<N> [mode {Compiled|Interpreted|Hybrid}]'\n"
+               std::cout << "invoke 'run' as 'run q<N> [mode {LLVM|Compiled|Interpreted|Hybrid}]'\n"
                          << std::endl;
             } else {
-               if (split.size() > 2 && split[2] == "mode") {
+               if (split.size() > 3 && split[2] == "mode") {
                   std::optional<PipelineExecutor::ExecutionMode> res = parse_mode(split[3]);
                   if (!res) {
-                     std::cout << "Unrecognized execution mode - we only support {Compiled|Interpreted|Hybrid|ROF}\n"
+                     std::cout << "Unrecognized execution mode - we only support {LLVM|Compiled|Interpreted|Hybrid|ROF}\n"
                                << std::endl;
                      continue;
                   }

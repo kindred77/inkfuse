@@ -28,9 +28,19 @@ target_precompile_headers(inkfuse PRIVATE <algorithm> <array> <atomic> <cassert>
 add_executable(inkfuse_runner tools/inkfuse_runner.cpp)
 target_link_libraries(inkfuse_runner PRIVATE inkfuse gflags)
 
+set(INKFUSE_LLVM_ROOT "" CACHE PATH "Optional MinGW LLVM 21 prefix")
 enable_testing()
 add_test(NAME win_runner_smoke
     COMMAND "${CMAKE_COMMAND}" "-DRUNNER=$<TARGET_FILE:inkfuse_runner>"
-            "-DREPO=${CMAKE_SOURCE_DIR}"
+            "-DLLVM_ROOT=${INKFUSE_LLVM_ROOT}" "-DREPO=${CMAKE_SOURCE_DIR}"
             -P "${CMAKE_SOURCE_DIR}/test/windows_runner.cmake")
 set_tests_properties(win_runner_smoke PROPERTIES TIMEOUT 300)
+
+if(INKFUSE_LLVM_ROOT)
+    set(backend src/codegen/backend_llvm/BackendLLVM.cpp)
+    target_sources(inkfuse PRIVATE ${backend})
+    set_source_files_properties(${backend} PROPERTIES SKIP_PRECOMPILE_HEADERS ON
+        INCLUDE_DIRECTORIES "${INKFUSE_LLVM_ROOT}/include" COMPILE_OPTIONS "-O1;-Wa,-mbig-obj")
+    set_source_files_properties(src/exec/PipelineExecutor.cpp PROPERTIES COMPILE_DEFINITIONS INKFUSE_LLVM)
+    target_link_libraries(inkfuse PRIVATE "${INKFUSE_LLVM_ROOT}/bin/libLLVM-21.dll")
+endif()

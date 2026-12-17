@@ -40,6 +40,7 @@ struct PipelineExecutor {
    enum class ExecutionMode : uint8_t {
       /// In fused mode, the complete pipeline gets compiled and then executed.
       Fused,
+      LLVM,
       /// In interpreted mode, we only use the pre-compiled fragments to run the query.
       Interpreted,
       /// In ROF mode, we use relaxed operator fusion based on the heuristics introduced by the
