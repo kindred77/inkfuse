@@ -54,6 +54,9 @@ void StepwiseExecutor::prepareQuery() {
       // If we have to generate code, already kick off asynchronous compilation.
       // This hides compilation latency much better than kicking it off at the beginning of each pipeline.
       switch (mode) {
+         case PipelineExecutor::ExecutionMode::LLVM:
+            if (std::getenv("INKFUSE_BENCH")) executor.preparePipeline(PipelineExecutor::ExecutionMode::Fused);
+            break;
          case PipelineExecutor::ExecutionMode::Fused:
             executor.preparePipeline(PipelineExecutor::ExecutionMode::Fused);
             break;

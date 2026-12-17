@@ -2,11 +2,11 @@
 #include "exec/runners/CompiledRunner.h"
 #include "runtime/ExternRuntime.h"
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
-#include <llvm/IR/Dominators.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Verifier.h>
+#include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/TargetSelect.h>
-#include <llvm/Transforms/Utils/PromoteMemToReg.h>
+
 #include <algorithm>
 #include <cassert>
 #include <cstring>
@@ -77,6 +77,7 @@ struct Lower {
       if (auto c = dynamic_cast<const IR::ConstExpr*>(&e)) {
          auto t = ty(*e.type);
          if (auto f = dynamic_cast<const IR::F8*>(c->value.get())) return ConstantFP::get(t, f->value);
+         if (auto str = dynamic_cast<const IR::StringVal*>(c->value.get())) return b.CreateGlobalString(str->value);
          require(t->isIntegerTy(), "unsupported literal");
          return ConstantInt::get(cast<IntegerType>(t), c->value->str(), 10);
       }
@@ -84,31 +85,52 @@ struct Lower {
       if (dynamic_cast<const IR::RefExpr*>(&e)) return addr(*e.children.at(0));
       if (dynamic_cast<const IR::CastExpr*>(&e)) {
          auto v = expr(*e.children.at(0));
-         require(v->getType() == ty(*e.type), "unsupported conversion");
+         auto dst = ty(*e.type);
+         if (v->getType()->isIntegerTy() && dst->isFloatingPointTy())
+            return dynamic_cast<const IR::SignedInt*>(e.children[0]->type.get()) ? b.CreateSIToFP(v, dst) : b.CreateUIToFP(v, dst);
+         if (v->getType()->isIntegerTy() && dst->isIntegerTy()) return b.CreateIntCast(v, dst, dynamic_cast<const IR::SignedInt*>(e.children[0]->type.get()) != nullptr);
+         if (v->getType()->isPointerTy() && dst->isIntegerTy()) return b.CreatePtrToInt(v, dst);
+         if (v->getType()->isIntegerTy() && dst->isPointerTy()) return b.CreateIntToPtr(v, dst);
+         require(v->getType() == dst, "unsupported conversion");
          return v;
       }
       if (auto a = dynamic_cast<const IR::ArithmeticExpr*>(&e)) return arithmetic(*a);
       return b.CreateAlignedLoad(ty(*e.type), addr(e), Align(1));
    }
 
+   Value* predicate(const IR::Expr& e) {
+      auto v = expr(e);
+      if (v->getType()->isPointerTy()) return b.CreateIsNotNull(v);
+      require(v->getType()->isIntegerTy(), "unsupported predicate");
+      return b.CreateIsNotNull(v);
+   }
    Value* arithmetic(const IR::ArithmeticExpr& e) {
       using Op = IR::ArithmeticExpr::Opcode;
       auto& lhs = *e.children[0];
       auto x = expr(lhs);
       auto y = expr(*e.children[1]);
       if (e.code == Op::Add && x->getType()->isPointerTy()) {
-         auto& p = dynamic_cast<const IR::Pointer&>(*lhs.type);
+         auto p = dynamic_cast<const IR::Pointer*>(lhs.type.get());
          require(y->getType()->isIntegerTy(), "invalid pointer index");
          const bool signedIndex = dynamic_cast<const IR::SignedInt*>(e.children[1]->type.get());
-         return b.CreateGEP(ty(*p.pointed_to), x, b.CreateIntCast(y, b.getInt64Ty(), signedIndex));
+         return b.CreateGEP(p ? ty(*p->pointed_to) : b.getInt8Ty(), x, b.CreateIntCast(y, b.getInt64Ty(), signedIndex));
       }
-      require(x->getType() == y->getType(), "mixed operand widths");
+      if (e.code == Op::StrEquals) return b.CreateIsNull(b.CreateCall(m.getFunction("strcmp"), {x, y}));
+      if (x->getType() != y->getType() && x->getType()->isIntegerTy() && y->getType()->isIntegerTy()) {
+         auto wide = b.getIntNTy(std::max(x->getType()->getIntegerBitWidth(), y->getType()->getIntegerBitWidth()));
+         x = b.CreateIntCast(x, wide, dynamic_cast<const IR::SignedInt*>(lhs.type.get()) != nullptr);
+         y = b.CreateIntCast(y, wide, dynamic_cast<const IR::SignedInt*>(e.children[1]->type.get()) != nullptr);
+      }
+      if (x->getType()->isFloatingPointTy() && y->getType()->isIntegerTy())
+         y = dynamic_cast<const IR::SignedInt*>(e.children[1]->type.get()) ? b.CreateSIToFP(y, x->getType()) : b.CreateUIToFP(y, x->getType());
+      require(x->getType() == y->getType(), "mixed operand widths: " + lhs.type->id() + " / " + e.children[1]->type->id());
       require(!x->getType()->isPointerTy() || e.code == Op::Eq || e.code == Op::Neq, "unsupported pointer operation");
       bool fp = x->getType()->isFloatingPointTy();
       bool sign = dynamic_cast<const IR::SignedInt*>(lhs.type.get()) || dynamic_cast<const IR::Date*>(lhs.type.get());
       switch (e.code) {
          case Op::Add: return fp ? b.CreateFAdd(x, y) : b.CreateAdd(x, y);
          case Op::Subtract: return fp ? b.CreateFSub(x, y) : b.CreateSub(x, y);
+         case Op::Divide: require(fp, "integer divide"); return b.CreateFDiv(x, y);
          case Op::Multiply: return fp ? b.CreateFMul(x, y) : b.CreateMul(x, y);
          case Op::And:
          case Op::Or:
@@ -152,14 +174,14 @@ struct Lower {
             auto test = label(), body = label(), done = label();
             b.CreateBr(test);
             b.SetInsertPoint(test);
-            b.CreateCondBr(expr(*w->expr), body, done);
+            b.CreateCondBr(predicate(*w->expr), body, done);
             b.SetInsertPoint(body);
             block(*w->while_block);
             b.CreateBr(test);
             b.SetInsertPoint(done);
          } else if (auto i = dynamic_cast<const IR::IfStmt*>(s)) {
             auto yes = label(), no = label(), done = label();
-            b.CreateCondBr(expr(*i->expr), yes, no);
+            b.CreateCondBr(predicate(*i->expr), yes, no);
             b.SetInsertPoint(yes);
             block(*i->if_block);
             b.CreateBr(done);
@@ -178,11 +200,6 @@ struct Lower {
       b.CreateStore(fn->getArg(0), slot(dynamic_cast<const IR::DeclareStmt&>(*f.arguments[0])));
       block(*f.getBody());
       require(!verifyModule(m, &errs()), "invalid module");
-      std::vector<AllocaInst*> slots;
-      for (auto& [key, v] : locals)
-         if (isAllocaPromotable(cast<AllocaInst>(v))) slots.push_back(cast<AllocaInst>(v));
-      DominatorTree dt(*fn);
-      PromoteMemToReg(slots, dt);
    }
 };
 
@@ -206,8 +223,49 @@ struct LLVMProgram final : IR::BackendProgram {
       bind("inkfuse_malloc", &MemoryRuntime::inkfuse_malloc, p, {b.getInt64Ty()});
       bind("ht_nk_lookup", &HashTableRuntime::ht_nk_lookup, p, {p});
       bind("ht_sk_it_advance", &HashTableRuntime::ht_sk_it_advance, b.getVoidTy(), {p, p, p});
+      bind("hash", &HashTableRuntime::hash, b.getInt64Ty(), {p, b.getInt64Ty()});
+      bind("hash4", &HashTableRuntime::hash4, b.getInt64Ty(), {p});
+      bind("hash8", &HashTableRuntime::hash8, b.getInt64Ty(), {p});
+      bind("ht_sk_insert", &HashTableRuntime::ht_sk_insert, p, {p, p});
+      bind("ht_sk_lookup", &HashTableRuntime::ht_sk_lookup, p, {p, p});
+      bind("ht_sk_lookup_disable", &HashTableRuntime::ht_sk_lookup_disable, p, {p, p});
+      bind("ht_sk_lookup_or_insert", &HashTableRuntime::ht_sk_lookup_or_insert, p, {p, p});
+      bind("ht_sk_lookup_or_insert_with_init", &HashTableRuntime::ht_sk_lookup_or_insert_with_init, b.getVoidTy(), {p, p, p, p});
+      bind("ht_ck_lookup", &HashTableRuntime::ht_ck_lookup, p, {p, p});
+      bind("ht_ck_lookup_or_insert", &HashTableRuntime::ht_ck_lookup_or_insert, p, {p, p});
+      bind("ht_ck_it_advance", &HashTableRuntime::ht_ck_it_advance, b.getVoidTy(), {p, p, p});
+      bind("ht_dl_lookup", &HashTableRuntime::ht_dl_lookup, p, {p, p});
+      bind("ht_dl_lookup_or_insert", &HashTableRuntime::ht_dl_lookup_or_insert, p, {p, p});
+      bind("ht_dl_it_advance", &HashTableRuntime::ht_dl_it_advance, b.getVoidTy(), {p, p, p});
+      bind("ht_at_sk_lookup", &HashTableRuntime::ht_at_sk_lookup, p, {p, p});
+      bind("ht_at_sk_lookup_disable", &HashTableRuntime::ht_at_sk_lookup_disable, p, {p, p});
+      bind("ht_at_ck_lookup", &HashTableRuntime::ht_at_ck_lookup, p, {p, p});
+      bind("ht_at_sk_it_advance", &HashTableRuntime::ht_at_sk_it_advance, b.getVoidTy(), {p, p, p});
+      bind("ht_at_sk_compute_hash_and_prefetch", &HashTableRuntime::ht_at_sk_compute_hash_and_prefetch, b.getInt64Ty(), {p, p});
+      bind("ht_at_sk_compute_hash_and_prefetch_fixed_4", &HashTableRuntime::ht_at_sk_compute_hash_and_prefetch_fixed_4, b.getInt64Ty(), {p, p});
+      bind("ht_at_sk_compute_hash_and_prefetch_fixed_8", &HashTableRuntime::ht_at_sk_compute_hash_and_prefetch_fixed_8, b.getInt64Ty(), {p, p});
+      bind("ht_at_sk_slot_prefetch", &HashTableRuntime::ht_at_sk_slot_prefetch, b.getVoidTy(), {p, b.getInt64Ty()});
+      bind("ht_at_sk_lookup_with_hash", &HashTableRuntime::ht_at_sk_lookup_with_hash, p, {p, p, b.getInt64Ty()});
+      bind("ht_at_sk_lookup_with_hash_disable", &HashTableRuntime::ht_at_sk_lookup_with_hash_disable, p, {p, p, b.getInt64Ty()});
+      bind("ht_at_ck_compute_hash_and_prefetch", &HashTableRuntime::ht_at_ck_compute_hash_and_prefetch, b.getInt64Ty(), {p, p});
+      bind("ht_at_ck_slot_prefetch", &HashTableRuntime::ht_at_ck_slot_prefetch, b.getVoidTy(), {p, b.getInt64Ty()});
+      bind("ht_at_ck_lookup_with_hash", &HashTableRuntime::ht_at_ck_lookup_with_hash, p, {p, p, b.getInt64Ty()});
+      bind("ht_at_ck_lookup_with_hash_disable", &HashTableRuntime::ht_at_ck_lookup_with_hash_disable, p, {p, p, b.getInt64Ty()});
+      bind("materialize_tuple", &TupleMaterializerRuntime::materialize_tuple, p, {p});
+      bind("strcmp", &std::strcmp, b.getInt32Ty(), {p, p});
       check(jit->getMainJITDylib().define(orc::absoluteSymbols(std::move(symbols))));
       for (auto& f : ir.getFunctions()) Lower(*mod).emit(*f);
+      LoopAnalysisManager loops;
+      FunctionAnalysisManager functions;
+      CGSCCAnalysisManager cgscc;
+      ModuleAnalysisManager modules;
+      PassBuilder passes;
+      passes.registerModuleAnalyses(modules);
+      passes.registerCGSCCAnalyses(cgscc);
+      passes.registerFunctionAnalyses(functions);
+      passes.registerLoopAnalyses(loops);
+      passes.crossRegisterProxies(loops, functions, cgscc, modules);
+      passes.buildPerModuleDefaultPipeline(OptimizationLevel::O2).run(*mod, modules);
       require(!verifyModule(*mod, &errs()), "invalid final module");
    }
    void dump() override {

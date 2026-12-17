@@ -111,8 +111,8 @@ Set $env:INKFUSE_DUMP_LLVM=1 before starting to print LLVM IR to stderr.
 The existing GCC fragment startup still runs. The new mode lowers fused
 pipelines directly to LLVM IR, verifies them, promotes local slots to SSA
 and uses one synchronous LLJIT per pipeline. No cross-query caching,
-background cancellation or LLVM Hybrid backend yet. Q6 is the validated
-subset. Unsupported operations or runtime calls can raise errors.
+background cancellation or LLVM Hybrid backend yet. Q1, Q3, Q5 and Q6 are the validated
+subset. See experiments/orc/RESULTS.md for the GCC comparison. Unsupported operations or runtime calls can raise errors.
 The launcher adds the LLVM DLL directory to PATH only for this session.
 To disable LLVM, configure with -DINKFUSE_LLVM_ROOT= and rebuild.
 

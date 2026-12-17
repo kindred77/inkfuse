@@ -101,20 +101,25 @@ void PipelineExecutor::preparePipeline(ExecutionMode prep_mode) {
 
    if ((prep_mode == ExecutionMode::Fused || prep_mode == ExecutionMode::ROF) && !compiler_setup_started) {
       // Lower on the calling thread so unsupported IR is reported to the runner.
-      if (mode == ExecutionMode::LLVM) {
-#ifdef INKFUSE_LLVM
+      if (mode == ExecutionMode::LLVM || (mode == ExecutionMode::Fused && std::getenv("INKFUSE_BENCH"))) {
          auto range = std::make_pair(size_t{0}, pipe.getSubops().size());
          auto state = std::make_shared<AsyncCompileState>(control_block, context, range);
          auto runner = std::make_unique<CompiledRunner>(pipe.repipeRequired(range.first, range.second), *context, full_name);
-         runner->generateLLVM(state->interrupt);
+         if (mode == ExecutionMode::LLVM) {
+#ifdef INKFUSE_LLVM
+            runner->generateLLVM(state->interrupt);
+#else
+            throw std::runtime_error("Reconfigure with INKFUSE_LLVM_ROOT to enable LLVM");
+#endif
+         } else {
+            runner->generateC();
+            runner->generateMachineCode(state->interrupt);
+         }
          state->compiled = std::move(runner);
          state->fused_set_up = true;
          compile_state.push_back(std::move(state));
          compiler_setup_started = true;
          return;
-#else
-         throw std::runtime_error("Reconfigure with INKFUSE_LLVM_ROOT to enable LLVM");
-#endif
       }
       // Prepare asynchronous compilation on a background thread.
       compilation_jobs = setUpFusedAsync(prep_mode);

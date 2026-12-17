@@ -56,6 +56,20 @@ void runQuery(const std::string& q_name, std::unique_ptr<Print> root, PipelineEx
 #endif
    printer->setOstream(std::cout);
    auto control_block = std::make_shared<PipelineExecutor::QueryControlBlock>(std::move(root));
+   if (std::getenv("INKFUSE_BENCH") && (mode == PipelineExecutor::ExecutionMode::LLVM || mode == PipelineExecutor::ExecutionMode::Fused)) {
+      auto id = q_name + "_" + std::to_string(q_id++);
+      QueryExecutor::StepwiseExecutor executor(control_block, mode, id, num_threads);
+      using Clock = std::chrono::steady_clock;
+      auto start = Clock::now();
+      executor.prepareQuery();
+      auto ready = Clock::now();
+      executor.runQuery();
+      auto end = Clock::now();
+      using Micros = std::chrono::duration<double, std::micro>;
+      std::cout << "BENCH " << q_name << " " << (mode == PipelineExecutor::ExecutionMode::LLVM ? "LLVM" : "GCC")
+                << " " << Micros(ready-start).count() << " " << Micros(end-ready).count() << std::endl;
+      return;
+   }
    auto start = std::chrono::steady_clock::now();
    auto stats = QueryExecutor::runQuery(control_block, mode, q_name + "_" + std::to_string(q_id++), num_threads);
    auto stop = std::chrono::steady_clock::now();
