@@ -126,7 +126,10 @@ int main(int argc, char* argv[]) {
             break;
 #ifdef _WIN32
          } else if (split[0] == "predicates" && split.size() == 2 && std::getenv("INKFUSE_BENCH")) {
-            if (split[1] != "count" && split[1] != "default") throw std::runtime_error("Expected count or default");
+            if (split[1] != "count" && split[1] != "default" && split[1] != "adaptive")
+               throw std::runtime_error("Expected count, default or adaptive");
+            if (_putenv_s("INKFUSE_ADAPTIVE", split[1] == "adaptive" ? "1" : "") != 0)
+               throw std::runtime_error("Cannot change adaptive setting");
             if (_putenv_s("INKFUSE_COUNT_PREDICATES", split[1] == "count" ? "1" : "") != 0)
                throw std::runtime_error("Cannot change predicate setting");
 #endif

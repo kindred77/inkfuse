@@ -74,3 +74,55 @@ their cost depends on predictability. No hardware counters were collected.
 Branch misses, instruction scheduling and memory effects are not isolated.
 Sorting is an experimental control, excluded from timings. Do not enable
 Count globally based on the original input alone.
+
+## Online choice between two LLVM kernels (Windows)
+
+Run from the repo root with the LLVM build and MinGW on PATH.
+
+    python experiments/orc/q6_data.py
+    python experiments/orc/adaptive.py
+
+Raw runs are in [adaptive.csv](adaptive.csv). The script writes fresh results
+under build-win. To inspect one decision in PowerShell, run
+
+    $env:INKFUSE_BENCH = "1"
+    @("load build-win/repeat","threads 1","predicates adaptive","run q6 mode LLVM","exit") | .\experiments\orc\run.ps1
+
+The experimental switch INKFUSE_ADAPTIVE=1 also works directly in LLVM mode.
+Unset it to disable. The runner's predicates default/count/adaptive commands
+are mutually exclusive in benchmark mode. Default remains unchanged.
+
+Clone execute after O2 in the same ORC module. Keep execute_count only if
+the eager conjunction rewrite applied. Both entries use the same operator
+state and source cursor. Each worker warms one block per entry then measures
+eight pairs in alternating order (AB BA repeated four times). Only kernel
+time divided by actual input rows contributes to each median. Ties favor
+default. After block 18 the winner runs without timers. No block is replayed
+or discarded. Short scans finish with insufficient evidence. Decisions are
+local to one pipeline, worker and execution. ADAPT reports pipeline, worker,
+nonempty blocks, rows, choice and both medians in ns/row on stderr.
+
+Q6 single-worker medians in ms, one warmup per mode then six permutations.
+Total is the median of per-run prepare + execute. Execution includes reporting
+for adaptive. Data loading and runner startup are excluded.
+
+| Order | Mode | Prepare | Execute | Total | Adaptive choice |
+|---|---|---:|---:|---:|---|
+| Original | Default | 21.647 | 30.993 | 53.076 | |
+| Original | Count | 21.150 | 12.900 | 34.882 | |
+| Original | Adaptive | 26.226 | 13.208 | 39.937 | Count 6/6 |
+| Grouped | Default | 21.209 | 6.578 | 27.755 | |
+| Grouped | Count | 21.135 | 11.520 | 32.325 | |
+| Grouped | Adaptive | 26.786 | 7.372 | 33.356 | Default 6/6 |
+
+18 of 6005 blocks (0.30%) include warmup. Both workers also chose the
+same winner in one two-worker check per large input. The 6005-row control
+finished in 12 blocks. Across 48 runs revenue matched each input's default
+within relative tolerance 1e-10. Adaptive row totals matched input sizes.
+
+The prefix was representative for these repeated inputs. Different blocks
+can have different selectivity, and later distribution changes go undetected.
+Windows scheduling and code layout also affect timings. Execution differences
+include noise and cannot isolate sampling overhead. Dual compilation cost
+outweighs any benefit on grouped input versus default. Evaluate cached reuse
+and changing distributions before enabling this outside experiments.

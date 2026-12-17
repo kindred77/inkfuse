@@ -283,6 +283,7 @@ PipelineExecutor::PipelineStats PipelineExecutor::runPipeline() {
 
       // Execute.
       runSwimlanes();
+      compile_state[0]->compiled->reportChoices();
    } else if (mode == ExecutionMode::Interpreted) {
       // Prepare interpreter.
       preparePipeline(ExecutionMode::Interpreted);
@@ -482,7 +483,7 @@ Suboperator::PickMorselResult PipelineExecutor::runFusedMorsel(size_t thread_id)
    // Run the whole compiled executor.
    auto morsel = compile_state[0]->compiled->pickMorsel(thread_id);
    if (std::holds_alternative<Suboperator::PickedMorsel>(morsel)) {
-      compile_state[0]->compiled->runMorsel(thread_id);
+      compile_state[0]->compiled->runPicked(thread_id, std::get<Suboperator::PickedMorsel>(morsel).morsel_size);
       if (auto printer = pipe.getPrettyPrinter()) {
          // Tell the printer that a morsel is done.
          if (printer->markMorselDone(*context, thread_id)) {

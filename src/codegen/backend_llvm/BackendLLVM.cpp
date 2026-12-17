@@ -6,6 +6,7 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Verifier.h>
+#include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/TargetSelect.h>
 
@@ -207,28 +208,29 @@ struct Lower {
 
 // Experiment: preserve eager conjunctions through instruction selection.
 // Only combine already computed i1 operands. No load or call is speculated.
-void countTrueOperands(Module& mod) {
-   for (auto& function : mod) {
-      for (auto& block : function) {
-         auto* branch = dyn_cast<BranchInst>(block.getTerminator());
-         if (!branch || !branch->isConditional()) continue;
-         std::vector<Value*> leaves;
-         std::function<void(Value*)> collect = [&](Value* v) {
-            auto* op = dyn_cast<BinaryOperator>(v);
-            if (op && op->getOpcode() == Instruction::And && op->hasOneUse()) {
-               collect(op->getOperand(0));
-               collect(op->getOperand(1));
-            } else leaves.push_back(v);
-         };
-         collect(branch->getCondition());
-         if (leaves.size() < 3) continue;
-         IRBuilder<> b(branch);
-         Value* count = b.getInt32(0);
-         for (auto* leaf : leaves)
-            count = b.CreateAdd(count, b.CreateZExt(leaf, b.getInt32Ty()));
-         branch->setCondition(b.CreateICmpEQ(count, b.getInt32(leaves.size())));
-      }
+bool countTrueOperands(Function& function) {
+   bool changed = false;
+   for (auto& block : function) {
+      auto* branch = dyn_cast<BranchInst>(block.getTerminator());
+      if (!branch || !branch->isConditional()) continue;
+      std::vector<Value*> leaves;
+      std::function<void(Value*)> collect = [&](Value* v) {
+         auto* op = dyn_cast<BinaryOperator>(v);
+         if (op && op->getOpcode() == Instruction::And && op->hasOneUse()) {
+            collect(op->getOperand(0));
+            collect(op->getOperand(1));
+         } else leaves.push_back(v);
+      };
+      collect(branch->getCondition());
+      if (leaves.size() < 3) continue;
+      IRBuilder<> b(branch);
+      Value* count = b.getInt32(0);
+      for (auto* leaf : leaves)
+         count = b.CreateAdd(count, b.CreateZExt(leaf, b.getInt32Ty()));
+      changed = true;
+      branch->setCondition(b.CreateICmpEQ(count, b.getInt32(leaves.size())));
    }
+   return changed;
 }
 
 struct LLVMProgram final : IR::BackendProgram {
@@ -305,7 +307,17 @@ struct LLVMProgram final : IR::BackendProgram {
       passes.registerLoopAnalyses(loops);
       passes.crossRegisterProxies(loops, functions, cgscc, modules);
       passes.buildPerModuleDefaultPipeline(OptimizationLevel::O2).run(*mod, modules);
-      if (std::getenv("INKFUSE_COUNT_PREDICATES")) countTrueOperands(*mod);
+      auto* original = mod->getFunction("execute");
+      if (std::getenv("INKFUSE_ADAPTIVE")) {
+         ValueToValueMapTy mapping;
+         auto* variant = CloneFunction(original, mapping);
+         if (countTrueOperands(*variant))
+            variant->setName("execute_count");
+         else
+            variant->eraseFromParent();
+      } else if (std::getenv("INKFUSE_COUNT_PREDICATES")) {
+         countTrueOperands(*original);
+      }
       require(!verifyModule(*mod, &errs()), "invalid final module");
    }
    void dump() override {
@@ -328,8 +340,14 @@ void CompiledRunner::generateLLVM(InterruptableJob& interrupt) {
    comp.compile();
    program = BackendLLVM().generate(comp.getProgram());
    if (std::getenv("INKFUSE_DUMP_LLVM")) program->dump();
+   const bool dual = static_cast<LLVMProgram&>(*program).mod->getFunction("execute_count") != nullptr;
    program->compileToMachinecode(interrupt);
-   fct = reinterpret_cast<uint8_t (*)(void**)>(program->getFunction("execute"));
+   kernels[0] = reinterpret_cast<Kernel>(program->getFunction("execute"));
+   fct = kernels[0];
+   if (dual) {
+      kernels[1] = reinterpret_cast<Kernel>(program->getFunction("execute_count"));
+      trials.resize(context.getNumThreads());
+   }
    prepared = true;
 }
 }
