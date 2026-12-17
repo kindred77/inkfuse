@@ -51,6 +51,9 @@ void runQuery(const std::string& q_name, std::unique_ptr<Print> root, PipelineEx
                 << str.str() << std::endl;
    }
    auto& printer = root->printer;
+#ifdef _WIN32
+   std::cout.precision(15);
+#endif
    printer->setOstream(std::cout);
    auto control_block = std::make_shared<PipelineExecutor::QueryControlBlock>(std::move(root));
    auto start = std::chrono::steady_clock::now();

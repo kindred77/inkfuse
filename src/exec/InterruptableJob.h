@@ -3,7 +3,9 @@
 
 #include <optional>
 #include <string>
+#ifndef _WIN32
 #include <sched.h>
+#endif
 
 namespace inkfuse {
 
@@ -36,10 +38,15 @@ struct InterruptableJob {
    InterruptableJob& operator=(InterruptableJob&& other) = delete;
    InterruptableJob& operator=(const InterruptableJob& other) = delete;
 
+#ifndef _WIN32
    /// Register the job file descriptor signalling background job completion.
    void registerJobFD(int fd_process_);
    /// Register the job pid signalling background job completion.
    void registerJobPID(pid_t pid_process);
+
+#else
+   void registerProcess(void* process);
+#endif
 
    /// Interrupt the job. Causes the background job to be cancelled.
    void interrupt();
@@ -53,10 +60,15 @@ struct InterruptableJob {
    private:
    // Result of the interruptable job.
    std::optional<Change> result;
+#ifdef _WIN32
+   void* cancel_event;
+   void* process = nullptr;
+#else
    // Event file descriptor on which we poll for interruption.
    int fd_event;
    // Process file descriptor on which we poll for process completion.
    int fd_process = -1;
+#endif
 };
 
 namespace Command {
@@ -65,9 +77,11 @@ namespace Command {
 // interrupted or is finished. Returns the exit code of the command.
 int runShell(const std::string& command, InterruptableJob& interrupt);
 
+#ifndef _WIN32
 /// Run a command directly until the job gets interrupted or is
 /// finished. Returns the exit code of the command.
 int run(const char* command[], InterruptableJob& interrupt);
+#endif
 
 };
 

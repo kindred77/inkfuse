@@ -34,6 +34,11 @@ std::pair<size_t, size_t> computeTrials(double interpreted_throughput, double co
    return {4, 4};
 }
 
+#ifdef _WIN32
+// Leave placement to the Windows scheduler, including on multi-group hosts.
+void setCpuAffinity(size_t) {}
+void resetCpuAffinity() {}
+#else
 /// Try to pin the current thread to a specific core.
 void setCpuAffinity(size_t target_cpu) {
    if (target_cpu >= std::thread::hardware_concurrency()) {
@@ -59,6 +64,7 @@ void resetCpuAffinity() {
       std::cerr << "Could not reset worker thread affinity: " << rc << "\n";
    }
 }
+#endif
 };
 
 using ROFStrategy = Suboperator::OptimizationProperties::ROFStrategy;
@@ -302,6 +308,13 @@ PipelineExecutor::PipelineStats PipelineExecutor::runPipeline() {
       // Execute. Worker threads will switch to compiled code once it's ready (and fast!).
       runSwimlanes();
 
+#ifdef _WIN32
+      // Finish Windows compiler jobs before the runner or its DLL can exit.
+      for (size_t k = 0; k < compilation_jobs.size(); ++k) {
+         compile_state[k]->interrupt.interrupt();
+         compilation_jobs[k].join();
+      }
+#else
       // Async interrupt trigger - saves us some wall clock time.
       std::thread([compilation_jobs = std::move(compilation_jobs), compile_state = compile_state]() mutable {
          for (size_t k = 0; k < compilation_jobs.size(); ++k) {
@@ -311,6 +324,7 @@ PipelineExecutor::PipelineStats PipelineExecutor::runPipeline() {
             compilation_jobs[k].detach();
          }
       }).detach();
+#endif
    }
    return result;
 }

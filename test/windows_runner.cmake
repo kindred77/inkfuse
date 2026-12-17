@@ -1,0 +1,21 @@
+# Check results as well as the exit code: the interactive runner catches
+# errors and continues to read commands.
+set(commands "load test/tpch/testdata\n")
+foreach(mode Interpreted Compiled Hybrid ROF)
+    string(APPEND commands "run q6 mode ${mode}\n")
+endforeach()
+string(APPEND commands "run q1 mode Interpreted\nrun q3 mode Interpreted\nrun q5 mode Interpreted\n")
+string(APPEND commands "threads 2\nrun q6 mode Interpreted\nrun q6 mode Hybrid\nexit\n")
+file(WRITE "runner-input.txt" "${commands}")
+execute_process(COMMAND "${RUNNER}"
+    WORKING_DIRECTORY "${REPO}"
+    INPUT_FILE "${CMAKE_CURRENT_BINARY_DIR}/runner-input.txt"
+    OUTPUT_VARIABLE output ERROR_VARIABLE errors RESULT_VARIABLE status)
+message("${output}${errors}")
+string(REGEX MATCHALL "77949[.]9186[\r\n]" totals "${output}")
+list(LENGTH totals count)
+if(NOT status STREQUAL "0" OR output MATCHES "failed" OR errors MATCHES "failed" OR
+   NOT count EQUAL 6 OR NOT output MATCHES "JAPAN,187967[.]7118" OR
+   NOT output MATCHES "Produced 4 rows" OR NOT output MATCHES "Produced 8 rows")
+    message(FATAL_ERROR "InkFuse runner smoke test failed (process result ${status})")
+endif()

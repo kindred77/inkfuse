@@ -27,6 +27,44 @@ Let's take a look at the main directories:
 - `runtime`: Runtime structs like hash tables that can be accessed from within the generated code.
 - `storage`: Backing storage engine containing relations of certain types. A table is effectively a collection of vectors containing raw data. This part of InkFuse probably received the least amount of love. It's all about being functional.
 
+## Native Windows runner (MinGW-w64)
+
+The Windows build targets the engine DLL and interactive runner. Use a
+64-bit MSYS2 MINGW64 GCC toolchain, Ninja, CMake 3.20+ and gflags. In an
+MSYS2 MINGW64 terminal the packages are:
+
+    pacman -S --needed mingw-w64-x86_64-{gcc,cmake,ninja,gflags,xxhash}
+
+CMake also accepts an existing xxhash.h via -DXXHASH_INCLUDE_DIR=... or
+downloads the SHA-256 checked v0.8.1 header if none is installed.
+In PowerShell, put the matching mingw64\bin on PATH and run from this repo:
+
+    cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build build-win --target inkfuse_runner --parallel 4
+    ctest --test-dir build-win --output-on-failure
+    .\build-win\inkfuse_runner.exe
+
+Wait for "Fragments Loaded", then enter these commands one per line:
+
+    load test/tpch/testdata
+    run q6 mode Interpreted
+    run q6 mode Compiled
+    run q6 mode Hybrid
+    run q6 mode ROF
+    exit
+
+The sample revenue is 77949.9186. The runner executes built-in plans, not
+arbitrary SQL. Startup compiles the vectorized primitives. Keep the original
+GCC installation available and libinkfuse.dll and libinkfuse.dll.a next to
+the executable. Run from a writable build location (use an ASCII path).
+Each run leaves generated C and DLL files in its own inkfuse-<pid>-<n>
+directory beside the runner for inspection. These can be removed after exit.
+
+The Windows backend uses GCC for both JIT modes, shares one runtime DLL,
+leaves CPU placement to Windows and waits for cancelled compiler jobs.
+Linux-specific runtime LTO, perf benchmarks and the Linux test harness
+are not part of this target. Use the Windows smoke test above.
+
 ## Configuring Inkfuse 
 Inkfuse comes with the following CMake settings that can be configured:
 - `WITH_COVERAGE: Bool`: Should the build have coverage information attached? Default `OFF`.

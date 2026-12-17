@@ -3,7 +3,14 @@
 #include <fstream>
 #include <sstream>
 #include <unordered_map>
+#ifdef _WIN32
+#include <filesystem>
+#include <mutex>
+#include <system_error>
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 
 namespace inkfuse {
 
@@ -16,6 +23,38 @@ namespace {
 
 static constexpr bool debug_mode = false;
 
+#ifdef _WIN32
+std::filesystem::path runnerDirectory() {
+   char exe[MAX_PATH];
+   auto size = GetModuleFileNameA(nullptr, exe, MAX_PATH);
+   if (!size || size == MAX_PATH) throw std::runtime_error("Cannot resolve executable path");
+   return std::filesystem::path(exe).parent_path();
+}
+
+// Each runner gets its own directory so that concurrently running processes
+// never overwrite one another's generated C or loaded DLLs.
+const std::filesystem::path& jitDirectory() {
+   static const auto dir = [] {
+      auto root = runnerDirectory();
+      auto name = "inkfuse-" + std::to_string(GetCurrentProcessId()) + "-";
+      for (unsigned i = 0; ; ++i) {
+         auto candidate = root / (name + std::to_string(i));
+         if (std::filesystem::create_directory(candidate)) return candidate;
+      }
+   }();
+   return dir;
+}
+
+std::string path(std::string_view name) {
+   if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string_view::npos)
+      throw std::invalid_argument("Invalid program name: " + std::string(name));
+   return (jitDirectory() / (std::string(name) + ".c")).generic_string();
+}
+
+std::string so_path(std::string_view name) {
+   return path(name) + ".dll";
+}
+#else
 /// Generate the path for the c program.
 std::string path(std::string_view program_name) {
    std::stringstream stream;
@@ -36,6 +75,7 @@ std::string so_path(std::string_view program_name) {
    stream << "/tmp/" << program_name << ".so";
    return stream.str();
 }
+#endif
 
 }
 
@@ -50,6 +90,23 @@ void BackendProgramC::compileToMachinecode(InterruptableJob& interrupt, bool com
    was_compiled = true;
 }
 
+#ifdef _WIN32
+void BackendProgramC::compileJIT(InterruptableJob& interrupt) {
+   dump();
+   auto imports = runnerDirectory() / "libinkfuse.dll.a";
+   std::stringstream command;
+   command << '"' << INKFUSE_CC << "\" -std=gnu11 -O2 -march=native -shared \""
+           << path(program_name) << "\" \"" << imports.generic_string() << "\" -o \"" << so_path(program_name) << '"';
+   auto code = Command::runShell(command.str(), interrupt);
+   if (interrupt.getResult() == InterruptableJob::Change::Interrupted) return;
+   if (code) throw std::runtime_error("Compilation failed: " + command.str());
+   backend->generated.insert(program_name);
+}
+
+void BackendProgramC::compileInterpreter(InterruptableJob& interrupt) {
+   compileJIT(interrupt);
+}
+#else
 void BackendProgramC::compileJIT(InterruptableJob& interrupt) {
    // Dump to a C file.
    dump();
@@ -160,6 +217,8 @@ void BackendProgramC::compileInterpreter(InterruptableJob& interrupt) {
    backend->generated.insert(program_name);
 }
 
+#endif
+
 BackendProgramC::~BackendProgramC() {
    unlink();
 }
@@ -168,17 +227,27 @@ void BackendProgramC::link() {
    if (!handle) {
       // Dlopen for the first time
       auto soname = so_path(program_name);
+#ifdef _WIN32
+      handle = LoadLibraryA(soname.c_str());
+      if (!handle) throw std::system_error(GetLastError(), std::system_category(), soname);
+#else
       handle = dlopen(soname.c_str(), RTLD_LOCAL | RTLD_LAZY);
       if (!handle) {
          fprintf(stderr, "dlopen failed: %s\n", dlerror());
          throw std::runtime_error("Could not link BackendProgramC.");
       }
+#endif
    }
 }
 
 void BackendProgramC::unlink() {
    if (handle) {
+#ifdef _WIN32
+      FreeLibrary(static_cast<HMODULE>(handle));
+#else
       dlclose(handle);
+#endif
+      handle = nullptr;
    }
 }
 
@@ -191,14 +260,17 @@ void* BackendProgramC::getFunction(std::string_view name) {
    link();
 
    // Fetch the function.
-   auto fn = dlsym(handle, name.data());
-
-   return fn;
+#ifdef _WIN32
+   return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(handle), std::string(name).c_str()));
+#else
+   return dlsym(handle, name.data());
+#endif
 }
 
 void BackendProgramC::dump() {
    // Open the file.
    std::ofstream out(path(program_name));
+   out.exceptions(std::ios::badbit | std::ios::failbit);
    // Write the program.
    out << program;
    // And close the stream.
@@ -245,8 +317,17 @@ void BackendC::createPreamble(ScopedWriter& writer, bool is_runtime) {
 
 void BackendC::compileInclude(const IR::Program& include, ScopedWriter& writer) {
    if (!dumped.count(include.program_name)) {
-      // Include was not dumped yet - generate it.
-      generate(include)->dump();
+#ifdef _WIN32
+      // Parallel GCC invocations read the same runtime declarations. Never
+      // truncate this file while another pipeline is compiling.
+      static std::once_flag runtime_dump;
+      if (include.program_name == "global_runtime") {
+         std::call_once(runtime_dump, [&] { generate(include)->dump(); });
+      } else
+#endif
+      {
+         generate(include)->dump();
+      }
    }
    // Now we can just include the respective program.
    writer.stmt(false).stream() << "#include \"" << path(include.program_name) << "\"\n";

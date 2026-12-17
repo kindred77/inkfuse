@@ -5,6 +5,11 @@
 
 namespace inkfuse {
 
+FragmentCache& FragmentCache::instance() {
+   static FragmentCache cache;
+   return cache;
+}
+
 FragmentCache::FragmentCache()
 {
    // Generate the fragments.
@@ -13,7 +18,7 @@ FragmentCache::FragmentCache()
    program = backend.generate(*fragments);
    InterruptableJob interrupt;
    program->compileToMachinecode(interrupt, /* compile_for_interpreter = */ true);
-   // And link directly to now slow down the first queries.
+   // And link directly to avoid slowing down the first queries.
    program->link();
 }
 

@@ -193,10 +193,11 @@ std::unique_ptr<Print> q1(const Schema& schema) {
 
    std::vector<RelAlgOpPtr> children_filter_expr;
    children_filter_expr.push_back(std::move(scan));
+   auto* filter_root = filter_nodes[1].get();
    auto filter_expr = ExpressionOp::build(
       std::move(children_filter_expr),
       "shipdate_filter",
-      std::vector<Node*>{filter_nodes[1].get()},
+      std::vector<Node*>{filter_root},
       std::move(filter_nodes));
    auto& filter_expr_ref = *filter_expr;
    assert(filter_expr_ref.getOutput().size() == 1);
@@ -794,10 +795,11 @@ std::unique_ptr<Print> q5(const Schema& schema) {
 
    std::vector<RelAlgOpPtr> children_o_expr;
    children_o_expr.push_back(std::move(orders_scan));
+   auto* orders_root = o_nodes[3].get();
    auto o_expr_node = ExpressionOp::build(
       std::move(children_o_expr),
       "orders_filter",
-      std::vector<Node*>{o_nodes[3].get()},
+      std::vector<Node*>{orders_root},
       std::move(o_nodes));
    auto& o_expr_ref = *o_expr_node;
    assert(o_expr_ref.getOutput().size() == 1);

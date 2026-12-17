@@ -82,7 +82,7 @@ std::deque<std::unique_ptr<HashTableSimpleKey>> HashTableSimpleKey::buildMergeTa
    }
    // 2x slack to make sure that we only have half capacity, also 20% capacity for skew.
    const size_t per_thread = 1.2 * 2 * std::max(static_cast<size_t>(8), total_keys / thread_count);
-   const size_t slots_per_merge_table = 1ull << (64 - __builtin_clzl(per_thread - 1));
+   const size_t slots_per_merge_table = 1ull << (64 - __builtin_clzll(per_thread - 1));
 
    auto& original_table = preagg[0];
    const size_t key_size = original_table->simple_key_size;
@@ -305,7 +305,7 @@ std::deque<std::unique_ptr<HashTableComplexKey>> HashTableComplexKey::buildMerge
    }
    // 2x slack to make sure that we only have half capacity, also 20% capacity for skew.
    const size_t per_thread = 1.2 * 2 * std::max(static_cast<size_t>(8), total_keys / thread_count);
-   const size_t slots_per_merge_table = 1ull << (64 - __builtin_clzl(per_thread - 1));
+   const size_t slots_per_merge_table = 1ull << (64 - __builtin_clzll(per_thread - 1));
 
    auto& original_table = preagg[0];
    const size_t simple_key_size = original_table->simple_key_size;

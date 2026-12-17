@@ -5,8 +5,12 @@
 namespace inkfuse {
 
 Column::Column(const IR::Type& type, size_t capacity) {
-   // Allocate raw array, pessimistically choose alignment 8 to respect the size boundary of the backing type.
+#ifdef _WIN32
+   // Win64 malloc already provides at least 8-byte alignment and pairs with free.
+   raw_data = static_cast<char*>(std::malloc(capacity * type.numBytes()));
+#else
    raw_data = static_cast<char*>(std::aligned_alloc(8, capacity * type.numBytes()));
+#endif
 }
 
 Column::~Column() {

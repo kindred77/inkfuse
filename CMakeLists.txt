@@ -2,8 +2,8 @@
 # InkFuse - An Incremental Fusion engine unifying compiled and vectorized query execution.
 # ---------------------------------------------------------------------------
 
-project(inkfuse)
 cmake_minimum_required(VERSION 3.12)
+project(inkfuse)
 # ---------------------------------------------------------------------------
 # Environment
 # ---------------------------------------------------------------------------
@@ -12,6 +12,7 @@ set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${CMAKE_SOURCE_DIR}/cmake/")
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if (NOT MINGW)
 # Generate DWARF 4 in debug to work on older GDB versions
 # flto required as xxhash is also built with flto to allow efficient inlining
 # of the hash functions.
@@ -58,6 +59,8 @@ include_directories(
         ${GMOCK_INCLUDE_DIR}
         ${GFLAGS_INCLUDE_DIR}
 )
+
+endif ()
 
 # ---------------------------------------------------------------------------
 # Sources
@@ -196,6 +199,10 @@ set(TOOLS_SRC
 
 # ---------------------------------------------------------------------------
 # Targets
+if (MINGW)
+    include(cmake/MinGW.cmake)
+    return()
+endif ()
 # ---------------------------------------------------------------------------
 # The inkfuse runtime: exposes functions that will be called from the generated
 # code. The purpose of the runtime is to be able to write C++ code for e.g.

@@ -8,20 +8,12 @@
 
 namespace inkfuse {
 
-/// Singleton helper.
-template<class T>
-struct Singleton {
-
-   static T& instance() {
-      static T obj;
-      return obj;
-   };
-};
-
 /// The FragmentCache loads the shared object created by the FragmentGenerator during the initial compilation of
 /// the inkfuse binary. The FragmentCache then provides fast access to these pre-compiled snippets for use within
 /// the vectorized interpreter of the QueryExecutor.
-struct FragmentCache : public Singleton<FragmentCache> {
+struct FragmentCache {
+   // Define out of line so the executable and the engine DLL share one cache.
+   static FragmentCache& instance();
 
    /// Get the backing function of a given fragment name.
    void* getFragment(std::string_view name);
@@ -29,9 +21,6 @@ struct FragmentCache : public Singleton<FragmentCache> {
    private:
    /// Fragment implementation which gets linked dynamically.
    std::unique_ptr<IR::BackendProgram> program;
-
-   protected:
-   friend class Singleton<FragmentCache>;
 
    FragmentCache();
 };
