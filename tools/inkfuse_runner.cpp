@@ -124,6 +124,12 @@ int main(int argc, char* argv[]) {
             continue;
          } else if (split[0] == "exit") {
             break;
+#ifdef _WIN32
+         } else if (split[0] == "predicates" && split.size() == 2 && std::getenv("INKFUSE_BENCH")) {
+            if (split[1] != "count" && split[1] != "default") throw std::runtime_error("Expected count or default");
+            if (_putenv_s("INKFUSE_COUNT_PREDICATES", split[1] == "count" ? "1" : "") != 0)
+               throw std::runtime_error("Cannot change predicate setting");
+#endif
          } else if (split[0] == "mute") {
             mute = true;
          } else if (split[0] == "unmute") {

@@ -2,6 +2,8 @@
 #include "exec/runners/CompiledRunner.h"
 #include "runtime/ExternRuntime.h"
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
+#include <llvm/ExecutionEngine/Orc/ObjectTransformLayer.h>
+#include <llvm/Support/FileSystem.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Passes/PassBuilder.h>
@@ -203,6 +205,32 @@ struct Lower {
    }
 };
 
+// Experiment: preserve eager conjunctions through instruction selection.
+// Only combine already computed i1 operands. No load or call is speculated.
+void countTrueOperands(Module& mod) {
+   for (auto& function : mod) {
+      for (auto& block : function) {
+         auto* branch = dyn_cast<BranchInst>(block.getTerminator());
+         if (!branch || !branch->isConditional()) continue;
+         std::vector<Value*> leaves;
+         std::function<void(Value*)> collect = [&](Value* v) {
+            auto* op = dyn_cast<BinaryOperator>(v);
+            if (op && op->getOpcode() == Instruction::And && op->hasOneUse()) {
+               collect(op->getOperand(0));
+               collect(op->getOperand(1));
+            } else leaves.push_back(v);
+         };
+         collect(branch->getCondition());
+         if (leaves.size() < 3) continue;
+         IRBuilder<> b(branch);
+         Value* count = b.getInt32(0);
+         for (auto* leaf : leaves)
+            count = b.CreateAdd(count, b.CreateZExt(leaf, b.getInt32Ty()));
+         branch->setCondition(b.CreateICmpEQ(count, b.getInt32(leaves.size())));
+      }
+   }
+}
+
 struct LLVMProgram final : IR::BackendProgram {
    std::unique_ptr<orc::LLJIT> jit;
    std::unique_ptr<LLVMContext> ctx = std::make_unique<LLVMContext>();
@@ -211,6 +239,17 @@ struct LLVMProgram final : IR::BackendProgram {
       static const bool ready = !InitializeNativeTarget() && !InitializeNativeTargetAsmPrinter();
       require(ready, "native target unavailable");
       jit = take(orc::LLJITBuilder().create());
+      if (std::getenv("INKFUSE_DUMP_OBJECT")) {
+         jit->getObjTransformLayer().setTransform([name = ir.program_name](std::unique_ptr<MemoryBuffer> obj) -> Expected<std::unique_ptr<MemoryBuffer>> {
+            if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
+               return createStringError(inconvertibleErrorCode(), "invalid dump name");
+            std::error_code error;
+            raw_fd_ostream out(name + ".obj", error, sys::fs::OF_None);
+            if (error) return errorCodeToError(error);
+            out << obj->getBuffer();
+            return std::move(obj);
+         });
+      }
       mod = std::make_unique<Module>(ir.program_name, *ctx);
       mod->setDataLayout(jit->getDataLayout());
       IRBuilder<> b(*ctx);
@@ -266,6 +305,7 @@ struct LLVMProgram final : IR::BackendProgram {
       passes.registerLoopAnalyses(loops);
       passes.crossRegisterProxies(loops, functions, cgscc, modules);
       passes.buildPerModuleDefaultPipeline(OptimizationLevel::O2).run(*mod, modules);
+      if (std::getenv("INKFUSE_COUNT_PREDICATES")) countTrueOperands(*mod);
       require(!verifyModule(*mod, &errs()), "invalid final module");
    }
    void dump() override {
